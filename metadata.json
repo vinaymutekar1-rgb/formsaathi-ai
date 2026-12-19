@@ -1,0 +1,6 @@
+{
+  "name": "FormSaathi AI",
+  "description": "Every Form. Clearly Explained. A multilingual AI assistant that extracts, explains, guides, and validates complex application forms in English, Hindi, and Marathi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

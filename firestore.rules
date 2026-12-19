@@ -1,0 +1,261 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net — default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Reusable Hardened Helpers ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidLanguage(val) {
+      return val is string && (val == 'en' || val == 'hi' || val == 'mr');
+    }
+
+    function isValidTheme(val) {
+      return val is string && (val == 'light' || val == 'dark' || val == 'system');
+    }
+
+    function isValidActivityType(val) {
+      return val is string && (
+        val == 'document_analysis' ||
+        val == 'form_completion' ||
+        val == 'application_preparation' ||
+        val == 'mission_control' ||
+        val == 'document_comparison' ||
+        val == 'knowledge_centre' ||
+        val == 'other_workflow'
+      );
+    }
+
+    function isValidActivityStatus(val) {
+      return val is string && (
+        val == 'in_progress' ||
+        val == 'draft_saved' ||
+        val == 'waiting_for_input' ||
+        val == 'ready_to_review' ||
+        val == 'interrupted' ||
+        val == 'completed' ||
+        val == 'needs_document'
+      );
+    }
+
+    // === Validation Blueprints ===
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'displayName',
+        'email',
+        'emailVerified',
+        'themePreference',
+        'preferredLanguage',
+        'accessibilityMode',
+        'cloudSyncConsent',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'displayName',
+        'email',
+        'emailVerified',
+        'themePreference',
+        'preferredLanguage',
+        'accessibilityMode',
+        'cloudSyncConsent',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string && data.uid == request.auth.uid && data.uid == userId
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+      && data.email is string && data.email.size() <= 200
+      && data.emailVerified is bool
+      && isValidTheme(data.themePreference)
+      && isValidLanguage(data.preferredLanguage)
+      && data.accessibilityMode is bool
+      && data.cloudSyncConsent is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityMeta(data, userId, activityId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'activityType',
+        'title',
+        'currentStage',
+        'progressPercent',
+        'status',
+        'preferredLanguage',
+        'version',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'activityType',
+        'title',
+        'currentStage',
+        'progressPercent',
+        'status',
+        'documentTypeLabel',
+        'preferredLanguage',
+        'version',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.id is string && data.id == activityId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+      && isValidActivityType(data.activityType)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+      && data.currentStage is string && data.currentStage.size() <= 80
+      && data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100
+      && isValidActivityStatus(data.status)
+      && (!('documentTypeLabel' in data) || (data.documentTypeLabel is string && data.documentTypeLabel.size() <= 80))
+      && isValidLanguage(data.preferredLanguage)
+      && data.version is int && data.version >= 1 && data.version <= 100
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSessionMeta(data, userId, sessionId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'deviceLabel',
+        'browserLabel',
+        'revoked',
+        'createdAt',
+        'lastActiveAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'deviceLabel',
+        'browserLabel',
+        'revoked',
+        'createdAt',
+        'lastActiveAt'
+      ])
+      && data.id is string && data.id == sessionId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+      && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80
+      && data.browserLabel is string && data.browserLabel.size() >= 1 && data.browserLabel.size() <= 80
+      && data.revoked is bool
+      && data.createdAt is timestamp
+      && data.lastActiveAt is timestamp;
+    }
+
+    // === Private Owner-Only User Profiles (PII Isolated) ===
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false; // Never permit enumerating user profiles
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().cloudSyncConsent == false; // Cloud sync always defaults to explicit opt-in
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['themePreference', 'preferredLanguage', 'accessibilityMode', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['cloudSyncConsent', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['emailVerified', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // === Optional Opt-In Activity Metadata Subcollection ===
+      match /activities/{activityId} {
+        allow get: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(activityId)
+          && isOwner(userId)
+          && isValidActivityMeta(incoming(), userId, activityId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) && isValidId(activityId)
+          && isOwner(userId)
+          && isValidActivityMeta(incoming(), userId, activityId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'currentStage',
+            'progressPercent',
+            'status',
+            'documentTypeLabel',
+            'preferredLanguage',
+            'version',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+      }
+
+      // === Active Session Metadata Subcollection ===
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidSessionMeta(incoming(), userId, sessionId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().lastActiveAt == request.time
+          && incoming().revoked == false;
+
+        allow update: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidSessionMeta(incoming(), userId, sessionId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().lastActiveAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'lastActiveAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private owner-only user profile and preferences stored for optional authenticated accounts. Documents and personal form answers are never stored here.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "User email address (owner-read only)."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Mirror of verified email status."
+        },
+        "themePreference": {
+          "type": "string",
+          "enum": ["light", "dark", "system"],
+          "description": "Preferred color theme."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en", "hi", "mr"],
+          "description": "Preferred explanation language."
+        },
+        "accessibilityMode": {
+          "type": "boolean",
+          "description": "Accessibility mode toggle preference."
+        },
+        "cloudSyncConsent": {
+          "type": "boolean",
+          "description": "Explicit opt-in consent to sync activity metadata only. Defaults to false."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "emailVerified",
+        "themePreference",
+        "preferredLanguage",
+        "accessibilityMode",
+        "cloudSyncConsent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserActivityMeta": {
+      "title": "UserActivityMeta",
+      "description": "Optional opt-in metadata-only activity checkpoint synced for an authenticated user. Never stores raw files, extracted text, answers, or secrets.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Activity checkpoint ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated user UID."
+        },
+        "activityType": {
+          "type": "string",
+          "enum": [
+            "document_analysis",
+            "form_completion",
+            "application_preparation",
+            "mission_control",
+            "document_comparison",
+            "knowledge_centre",
+            "other_workflow"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "currentStage": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "progressPercent": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "in_progress",
+            "draft_saved",
+            "waiting_for_input",
+            "ready_to_review",
+            "interrupted",
+            "completed",
+            "needs_document"
+          ]
+        },
+        "documentTypeLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en", "hi", "mr"]
+        },
+        "version": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "activityType",
+        "title",
+        "currentStage",
+        "progressPercent",
+        "status",
+        "preferredLanguage",
+        "version",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserSessionMeta": {
+      "title": "UserSessionMeta",
+      "description": "Lightweight signed-in browser session metadata for the Security Active Sessions view.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "browserLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "deviceLabel",
+        "browserLabel",
+        "revoked",
+        "createdAt",
+        "lastActiveAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile and preferences."
+    },
+    "/users/{userId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/UserActivityMeta" },
+      "description": "Opt-in metadata-only activity checkpoints synced for the owning user."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/UserSessionMeta" },
+      "description": "Active browser session metadata owned by the user."
+    }
+  }
+}
