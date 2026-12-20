@@ -398,5 +398,3 @@ Built using Google's Gemini capabilities and the Google AI ecosystem.
 Thanks to the open-source developers and communities whose tools and resources help make projects like FormSaathi AI possible.
 
 ---
-
-\<p align="center">   \<strong>FormSaathi AI\</strong>\<br>   Every Form. Clearly Explained.   \<br>\<br>   Developed with curiosity, engineering and a vision for accessible AI.   \<br>   \<strong>Developed by Vinay Mutekar\</strong> \</p>
