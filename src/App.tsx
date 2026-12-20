@@ -1693,6 +1693,17 @@ export default function App() {
     void refreshActivityStore();
   }, [refreshActivityStore]);
 
+  if (!authReady && authModalMode === "closed") {
+    return (
+      <div className="min-h-screen bg-app-bg flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 rounded-2xl bg-canvas border border-line m3-elev-1 px-5 py-3.5 text-sm font-medium text-ink">
+          <span className="w-4 h-4 rounded-full border-2 border-gblue/30 border-t-gblue-dark animate-spin" aria-hidden="true" />
+          Initializing FormSaathi AI…
+        </div>
+      </div>
+    );
+  }
+
   const showWelcomeAuth =
     authModalMode !== "closed" || (authReady && authMode === "guest" && !guestChosen);
 

@@ -298,6 +298,9 @@ export async function registerWithEmail(params: {
     themePreference: params.themePreference,
     preferredLanguage: params.preferredLanguage,
     accessibilityMode: params.accessibilityMode,
+  }).catch((err) => {
+    // Non-blocking: allows Firebase Auth registration & email verification to proceed even if Firestore isn't enabled yet.
+    console.warn("Profile document sync deferred:", err);
   });
   return cred.user;
 }

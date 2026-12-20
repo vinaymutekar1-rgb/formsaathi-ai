@@ -46,6 +46,11 @@ import {
   emitStructuredTelemetry,
   isGoogleCloudRuntime,
 } from "./server/telemetry.ts";
+import {
+  getBackendAuthStatus,
+  optionalFirebaseAuth,
+  requireFirebaseAuth,
+} from "./server/auth.ts";
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === "production";
@@ -145,6 +150,34 @@ app.get("/api/health", (_req, res) => {
     model: DEFAULT_GEMINI_MODEL,
     apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
   });
+});
+
+// Public read-only auth configuration status (zero secrets exposed)
+app.get("/api/auth/status", (_req, res) => {
+  res.json(getBackendAuthStatus());
+});
+
+// Protected endpoint verifying Firebase ID token strictly on the server
+app.get("/api/auth/me", requireFirebaseAuth, (req, res) => {
+  const status = getBackendAuthStatus();
+  res.json({
+    authenticated: true,
+    user: req.authUser,
+    projectId: status.projectId,
+  });
+});
+
+// Dual-mode auth check for Guest-accessible AI routes:
+// - Headerless requests proceed in Guest Mode (req.authUser = null).
+// - Requests supplying Authorization: Bearer <token> must pass strict Firebase Admin verification.
+app.use("/api/forms", optionalFirebaseAuth);
+app.use("/api/knowledge", optionalFirebaseAuth);
+app.use("/api/verify", (req, res, next) => {
+  if (req.path === "/runtime-status") {
+    next();
+    return;
+  }
+  void optionalFirebaseAuth(req, res, next);
 });
 
 // Universal Multimodal Document Classification, Extraction & Agentic Plan

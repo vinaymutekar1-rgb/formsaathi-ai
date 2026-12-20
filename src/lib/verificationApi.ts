@@ -9,6 +9,7 @@ import {
   type OrchestratedVerificationResult,
   type OrchestratorOptions,
 } from "./agentOrchestrator";
+import { getCurrentIdToken } from "./firebase";
 import { buildActionPlan } from "./verificationEngine";
 
 export interface SemanticAuditResponse {
@@ -45,9 +46,12 @@ export async function runSemanticAuditApi(
   bundleTitle: string,
   documents: BundleDocument[]
 ): Promise<SemanticAuditResponse> {
+  const token = await getCurrentIdToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch("/api/verify/semantic-audit", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({
       bundleId,
       bundleTitle,
@@ -82,8 +86,10 @@ export async function extractDocumentTextApi(file: File): Promise<{
 }> {
   const form = new FormData();
   form.append("file", file);
+  const token = await getCurrentIdToken();
   const response = await fetch("/api/verify/extract-doc-text", {
     method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     body: form,
   });
   const payload = await response.json().catch(() => ({}));

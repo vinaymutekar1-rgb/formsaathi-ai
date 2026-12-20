@@ -17,60 +17,125 @@ import type {
   ValidationResult,
   XRayResult,
 } from "../types/form";
+import { getCurrentIdToken } from "./firebase";
+
+export interface BackendAuthStatus {
+  configured: boolean;
+  projectId: string | null;
+  source: "env" | "applet-config" | "missing";
+  expectedTargetProjectId: string;
+  projectMatchesTarget: boolean;
+}
+
+export interface VerifiedBackendSession {
+  authenticated: true;
+  user: {
+    uid: string;
+    email: string | null;
+    emailVerified: boolean;
+    name: string | null;
+    signInProvider: string | null;
+  };
+  projectId: string | null;
+}
+
+async function buildAuthHeaders(
+  base: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  const token = await getCurrentIdToken();
+  if (!token) return { ...base };
+  return {
+    ...base,
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+export async function fetchBackendAuthStatus(): Promise<BackendAuthStatus> {
+  const response = await fetch("/api/auth/status");
+  if (!response.ok) {
+    throw new Error("Could not check backend authentication status.");
+  }
+  return (await response.json()) as BackendAuthStatus;
+}
+
+export async function verifyBackendSession(): Promise<VerifiedBackendSession> {
+  const token = await getCurrentIdToken(false);
+  if (!token) {
+    throw new Error("Sign in first to verify your backend session.");
+  }
+  const response = await fetch("/api/auth/me", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof data.error === "string"
+        ? data.error
+        : `Backend verification failed (HTTP ${response.status}).`
+    );
+  }
+  return data as VerifiedBackendSession;
+}
 
 export function uploadAndExtractForm(
   file: File,
   onUploadProgress: (percent: number) => void
 ): Promise<ExtractedForm> {
   return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/forms/extract");
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
-        onUploadProgress(pct);
-      }
-    };
-
-    xhr.onload = () => {
-      let body: Record<string, unknown> = {};
-      try {
-        body = JSON.parse(xhr.responseText || "{}");
-      } catch {
-        reject(new Error("Received an unexpected response from the server."));
-        return;
+    void (async () => {
+      const token = await getCurrentIdToken();
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/forms/extract");
+      if (token) {
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
       }
 
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(body as unknown as ExtractedForm);
-        return;
-      }
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+          onUploadProgress(pct);
+        }
+      };
 
-      const errorMsg =
-        typeof body.error === "string"
-          ? body.error
-          : `Document analysis failed (HTTP ${xhr.status}). Please try again.`;
-      reject(new Error(errorMsg));
-    };
+      xhr.onload = () => {
+        let body: Record<string, unknown> = {};
+        try {
+          body = JSON.parse(xhr.responseText || "{}");
+        } catch {
+          reject(new Error("Received an unexpected response from the server."));
+          return;
+        }
 
-    xhr.onerror = () => {
-      reject(
-        new Error("Network error while uploading your document. Please check your connection.")
-      );
-    };
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(body as unknown as ExtractedForm);
+          return;
+        }
 
-    xhr.ontimeout = () => {
-      reject(
-        new Error("The request timed out while analyzing your document. Please try again.")
-      );
-    };
+        const errorMsg =
+          typeof body.error === "string"
+            ? body.error
+            : `Document analysis failed (HTTP ${xhr.status}). Please try again.`;
+        reject(new Error(errorMsg));
+      };
 
-    xhr.timeout = 120_000;
+      xhr.onerror = () => {
+        reject(
+          new Error("Network error while uploading your document. Please check your connection.")
+        );
+      };
 
-    const formData = new FormData();
-    formData.append("file", file);
-    xhr.send(formData);
+      xhr.ontimeout = () => {
+        reject(
+          new Error("The request timed out while analyzing your document. Please try again.")
+        );
+      };
+
+      xhr.timeout = 120_000;
+
+      const formData = new FormData();
+      formData.append("file", file);
+      xhr.send(formData);
+    })();
   });
 }
 
@@ -85,7 +150,7 @@ export async function runDocumentIntelligence(params: {
 }): Promise<IntelligenceResult> {
   const response = await fetch("/api/forms/intelligence", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -107,7 +172,7 @@ export async function compareDocuments(params: {
 }): Promise<DocumentCompareResult> {
   const response = await fetch("/api/forms/compare", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -141,7 +206,7 @@ export async function runMissionControl(params: {
 }): Promise<MissionControlResponse> {
   const response = await fetch("/api/forms/mission-control", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -165,7 +230,7 @@ export async function runDocumentXRay(params: {
 }): Promise<XRayResult> {
   const response = await fetch("/api/forms/xray", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -190,7 +255,7 @@ export async function fetchFieldExplanations(params: {
   const sectionTitleMap = new Map(params.sections.map((s) => [s.id, s.title]));
   const response = await fetch("/api/forms/explain", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       formTitle: params.formTitle,
       formType: params.formType,
@@ -228,7 +293,7 @@ export async function runAiValidation(params: {
 }): Promise<Omit<ValidationResult, "checkedAt">> {
   const response = await fetch("/api/forms/validate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       formTitle: params.formTitle,
       targetLanguage: params.targetLanguage,
@@ -268,7 +333,7 @@ export async function translateDocumentAnalysis(params: {
 }): Promise<TranslatedAnalysisBundle> {
   const response = await fetch("/api/forms/translate-analysis", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -307,7 +372,7 @@ export async function sendAssistantMessage(params: {
 }): Promise<{ reply: string; groundingSources: CopilotGroundingSource[] }> {
   const response = await fetch("/api/forms/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -346,7 +411,7 @@ export async function requestAutofillSuggestions(params: {
 }> {
   const response = await fetch("/api/forms/autofill", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       targetLanguage: params.targetLanguage,
       formTitle: params.formTitle,
@@ -384,7 +449,7 @@ export async function translateFormTerms(params: {
 }): Promise<FormTranslatorResult> {
   const response = await fetch("/api/forms/translate-term", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -406,7 +471,7 @@ export async function searchKnowledgeCentre(params: {
 }): Promise<KnowledgeSearchResponse> {
   const response = await fetch("/api/knowledge/search", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
   });
 
@@ -420,4 +485,3 @@ export async function searchKnowledgeCentre(params: {
   }
   return data as KnowledgeSearchResponse;
 }
-

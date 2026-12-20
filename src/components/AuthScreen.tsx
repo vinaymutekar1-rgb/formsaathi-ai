@@ -14,16 +14,21 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../lib/AuthContext";
-import { formatAuthError, isProviderDisabledError } from "../lib/firebase";
+import {
+  formatAuthError,
+  isFatalResetConfigError,
+  isProviderDisabledError,
+} from "../lib/firebase";
 import type { ThemePreference } from "../lib/theme";
 import type { SupportedLanguage } from "../types/form";
+import { VerifyEmailNotice } from "./auth/VerifyEmailNotice";
 import { BrandMark } from "./BrandMark";
 import { AuthHeroIllustration } from "./FormSaathiIllustrations";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { AmbientParticles } from "./world/AmbientParticles";
 import { AnimatedBackground } from "./world/AnimatedBackground";
 
-type AuthPanelMode = "signin" | "register" | "forgot";
+type AuthPanelMode = "signin" | "register" | "forgot" | "verify";
 
 interface AuthScreenProps {
   theme: ThemePreference;
@@ -50,10 +55,14 @@ export function AuthScreen({
 }: AuthScreenProps) {
   const {
     isConfigured,
+    missingEnvVars,
     signInEmail,
     createAccountEmail,
     signInGoogle,
     requestPasswordReset,
+    resendVerification,
+    checkVerification,
+    signOut,
   } = useAuth();
 
   const [mode, setMode] = useState<AuthPanelMode>(initialMode);
@@ -68,21 +77,22 @@ export function AuthScreen({
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [providerHint, setProviderHint] = useState(false);
+  const [providerHint, setProviderHint] = useState<"password" | "google" | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState("");
 
   const switchMode = (next: AuthPanelMode) => {
     setMode(next);
     setErrorMsg(null);
     setInfoMsg(null);
-    setProviderHint(false);
+    setProviderHint(null);
   };
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
-    setProviderHint(false);
+    setProviderHint(null);
 
     if (!isConfigured) {
       setErrorMsg("Authentication provider is not configured yet. You can continue as a guest right now.");
@@ -102,7 +112,7 @@ export function AuthScreen({
       await signInEmail(email, password, rememberDevice);
       onAuthenticated();
     } catch (err) {
-      setProviderHint(isProviderDisabledError(err));
+      setProviderHint(isProviderDisabledError(err) ? "password" : null);
       setErrorMsg(formatAuthError(err));
     } finally {
       setSubmitting(false);
@@ -113,7 +123,7 @@ export function AuthScreen({
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
-    setProviderHint(false);
+    setProviderHint(null);
 
     if (!isConfigured) {
       setErrorMsg("Authentication provider is not configured yet. You can continue as a guest right now.");
@@ -151,9 +161,10 @@ export function AuthScreen({
         preferredLanguage: language,
         accessibilityMode,
       });
-      onAuthenticated();
+      setPendingVerifyEmail(email.trim());
+      setMode("verify");
     } catch (err) {
-      setProviderHint(isProviderDisabledError(err));
+      setProviderHint(isProviderDisabledError(err) ? "password" : null);
       setErrorMsg(formatAuthError(err));
     } finally {
       setSubmitting(false);
@@ -177,20 +188,28 @@ export function AuthScreen({
     setSubmitting(true);
     try {
       await requestPasswordReset(email);
-    } catch {
-      // Intentionally swallow enumeration clues so we never confirm whether an email exists.
-    } finally {
-      setSubmitting(false);
       setInfoMsg(
         "If an account exists for that email address, a password recovery link has been sent. Please check your inbox and spam folder."
       );
+    } catch (err) {
+      if (isFatalResetConfigError(err)) {
+        setProviderHint(isProviderDisabledError(err) ? "password" : null);
+        setErrorMsg(formatAuthError(err));
+      } else {
+        // Intentionally swallow enumeration clues so we never confirm whether an email exists.
+        setInfoMsg(
+          "If an account exists for that email address, a password recovery link has been sent. Please check your inbox and spam folder."
+        );
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
-    setProviderHint(false);
+    setProviderHint(null);
     if (!isConfigured) {
       setErrorMsg("Authentication provider is not configured yet.");
       return;
@@ -200,6 +219,7 @@ export function AuthScreen({
       await signInGoogle(rememberDevice);
       onAuthenticated();
     } catch (err) {
+      setProviderHint(isProviderDisabledError(err) ? "google" : null);
       setErrorMsg(formatAuthError(err));
     } finally {
       setSubmitting(false);
@@ -326,6 +346,8 @@ export function AuthScreen({
                   ? "Welcome back"
                   : mode === "register"
                   ? "Create your optional account"
+                  : mode === "verify"
+                  ? "Check your inbox"
                   : "Reset your password"}
               </h2>
               <p className="text-xs sm:text-sm text-muted leading-relaxed">
@@ -333,12 +355,14 @@ export function AuthScreen({
                   ? "Sign in to access your profile, preferences, and optional synced history."
                   : mode === "register"
                   ? "Minimal details only — no phone number, address, or date of birth required."
+                  : mode === "verify"
+                  ? "Confirm your email address so your account is marked verified."
                   : "Enter your email address and we’ll send recovery instructions if an account matches."}
               </p>
             </div>
 
             {/* Smooth Segmented Mode Switcher */}
-            {mode !== "forgot" && (
+            {mode !== "forgot" && mode !== "verify" && (
               <div
                 role="tablist"
                 aria-label="Authentication mode"
@@ -377,9 +401,18 @@ export function AuthScreen({
             {!isConfigured && (
               <div className="rounded-xl bg-gyellow-soft border border-gyellow/30 p-3 text-xs text-gyellow-dark flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>
-                  Authentication provider credentials are not configured yet. Please continue in Guest Mode below.
-                </span>
+                <div className="space-y-1">
+                  <p className="font-semibold">Firebase Authentication setup required</p>
+                  <p className="leading-snug">
+                    Configure{" "}
+                    <code className="font-mono text-[11px]">
+                      {missingEnvVars.length > 0
+                        ? missingEnvVars.join(", ")
+                        : "VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID"}
+                    </code>{" "}
+                    or connect Firebase in your project settings. You can continue in Guest Mode below.
+                  </p>
+                </div>
               </div>
             )}
 
@@ -393,7 +426,12 @@ export function AuthScreen({
                   <p className="leading-snug">{errorMsg}</p>
                   {providerHint && (
                     <p className="text-[11px] opacity-90 leading-snug">
-                      Setup note: In your Firebase Console, open <strong>Authentication → Sign-in method</strong> and enable <strong>Email/Password</strong> to activate email sign-in.
+                      Setup note: In Firebase Console, open{" "}
+                      <strong>Authentication → Sign-in method</strong> and enable{" "}
+                      <strong>
+                        {providerHint === "google" ? "Google" : "Email/Password"}
+                      </strong>{" "}
+                      to activate this sign-in option.
                     </p>
                   )}
                 </div>
@@ -620,8 +658,23 @@ export function AuthScreen({
               </form>
             )}
 
+            {/* VERIFICATION PENDING VIEW */}
+            {mode === "verify" && (
+              <VerifyEmailNotice
+                email={pendingVerifyEmail || email.trim()}
+                onCheckVerification={checkVerification}
+                onResendVerification={resendVerification}
+                onContinue={onAuthenticated}
+                onSignOut={async () => {
+                  await signOut();
+                  setPendingVerifyEmail("");
+                  switchMode("signin");
+                }}
+              />
+            )}
+
             {/* Optional Provider Sign-In (Neutral icon — no Google logo per brand rules) */}
-            {mode !== "forgot" && isConfigured && (
+            {mode !== "forgot" && mode !== "verify" && isConfigured && (
               <div className="space-y-3 pt-1">
                 <div className="flex items-center gap-3 text-[11px] text-muted">
                   <div className="flex-1 h-px bg-line" />

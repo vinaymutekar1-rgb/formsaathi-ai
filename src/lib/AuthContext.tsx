@@ -39,9 +39,14 @@ import type {
 } from "./authService";
 import {
   auth,
+  firebaseConfigSource,
+  firebaseProjectId,
+  getCurrentIdToken,
   isFirebaseConfigured,
+  missingFirebaseEnvVars,
   testFirestoreConnection,
 } from "./firebase";
+import type { FirebaseConfigSource } from "./firebase";
 
 const GUEST_CHOSEN_KEY = "formsaathi-guest-chosen";
 
@@ -49,8 +54,17 @@ export type AuthMode = "guest" | "authenticated";
 
 interface AuthContextValue {
   authReady: boolean;
+  loading: boolean;
   isConfigured: boolean;
+  configSource: FirebaseConfigSource;
+  activeProjectId: string;
+  missingEnvVars: string[];
   user: User | null;
+  uid: string | null;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+  emailVerified: boolean;
   profile: UserProfileRecord | null;
   authMode: AuthMode;
   guestChosen: boolean;
@@ -59,6 +73,7 @@ interface AuthContextValue {
   syncedActivities: SyncedActivityMeta[];
   hasPasswordProvider: boolean;
   hasGoogleProvider: boolean;
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
   markGuestChosen: () => void;
   signInEmail: (email: string, password: string, rememberDevice: boolean) => Promise<void>;
   createAccountEmail: (params: {
@@ -117,45 +132,80 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const inFlightBundles = useMemo(() => new Map<string, Promise<void>>(), []);
 
+  const buildFallbackProfile = useCallback(
+    (fbUser: User): UserProfileRecord => ({
+      uid: fbUser.uid,
+      displayName:
+        fbUser.displayName ||
+        (fbUser.email ? fbUser.email.split("@")[0] : "FormSaathi User"),
+      email: fbUser.email || "",
+      emailVerified: Boolean(fbUser.emailVerified),
+      themePreference: "system",
+      preferredLanguage: "en",
+      accessibilityMode: false,
+      cloudSyncConsent: false,
+      createdAtIso: fbUser.metadata.creationTime || null,
+      updatedAtIso: null,
+    }),
+    []
+  );
+
   const loadRemoteAccountBundle = useCallback(async (fbUser: User) => {
     const existing = inFlightBundles.get(fbUser.uid);
     if (existing) return existing;
 
     const promise = (async () => {
-      const prof = await ensureUserProfile(fbUser);
-      setProfile(prof);
-      const sessId = await registerActiveSession(fbUser.uid);
-      setCurrentSessionId(sessId);
-      const [sessList, syncList] = await Promise.all([
-        listActiveSessions(fbUser.uid).catch(() => []),
-        listSyncedActivities(fbUser.uid).catch(() => []),
-      ]);
-      setSessions(sessList);
-      setSyncedActivities(syncList);
+      try {
+        const prof = await ensureUserProfile(fbUser);
+        setProfile(prof);
+      } catch (err) {
+        console.warn("Firestore profile unavailable; using Firebase Auth profile:", err);
+        setProfile((prev) => (prev && prev.uid === fbUser.uid ? prev : buildFallbackProfile(fbUser)));
+        setSessions([]);
+        setSyncedActivities([]);
+        return;
+      }
+      try {
+        const sessId = await registerActiveSession(fbUser.uid);
+        setCurrentSessionId(sessId);
+        const [sessList, syncList] = await Promise.all([
+          listActiveSessions(fbUser.uid).catch(() => []),
+          listSyncedActivities(fbUser.uid).catch(() => []),
+        ]);
+        setSessions(sessList);
+        setSyncedActivities(syncList);
+      } catch {
+        setSessions([]);
+        setSyncedActivities([]);
+      }
     })().finally(() => {
       inFlightBundles.delete(fbUser.uid);
     });
 
     inFlightBundles.set(fbUser.uid, promise);
     return promise;
-  }, [inFlightBundles]);
+  }, [inFlightBundles, buildFallbackProfile]);
 
   useEffect(() => {
+    let active = true;
     void testFirestoreConnection();
 
-    if (!isFirebaseConfigured) {
+    if (!isFirebaseConfigured || !auth) {
       setAuthReady(true);
       return;
     }
 
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
       if (fbUser) {
         setUser(fbUser);
         setGuestChosen(true);
         try {
           await loadRemoteAccountBundle(fbUser);
         } catch (err) {
-          console.warn("Could not hydrate user profile:", err);
+          if (active) {
+            console.warn("Could not hydrate user profile:", err);
+          }
         }
       } else {
         setUser(null);
@@ -164,10 +214,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSessions([]);
         setSyncedActivities([]);
       }
-      setAuthReady(true);
+      if (active) {
+        setAuthReady(true);
+      }
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [loadRemoteAccountBundle]);
 
   const signInEmail = useCallback(
@@ -191,6 +246,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }) => {
       const fbUser = await registerWithEmail(params);
       setUser(fbUser);
+      setProfile({
+        uid: fbUser.uid,
+        displayName: params.displayName.trim() || fbUser.displayName || "FormSaathi User",
+        email: fbUser.email || params.email.trim(),
+        emailVerified: Boolean(fbUser.emailVerified),
+        themePreference: params.themePreference,
+        preferredLanguage: params.preferredLanguage,
+        accessibilityMode: params.accessibilityMode,
+        cloudSyncConsent: false,
+        createdAtIso: fbUser.metadata.creationTime || new Date().toISOString(),
+        updatedAtIso: new Date().toISOString(),
+      });
       await loadRemoteAccountBundle(fbUser);
     },
     [loadRemoteAccountBundle]
@@ -310,8 +377,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value: AuthContextValue = useMemo(
     () => ({
       authReady,
+      loading: !authReady,
       isConfigured: isFirebaseConfigured,
+      configSource: firebaseConfigSource,
+      activeProjectId: firebaseProjectId,
+      missingEnvVars: missingFirebaseEnvVars,
       user,
+      uid: user?.uid ?? null,
+      displayName: profile?.displayName ?? user?.displayName ?? null,
+      email: profile?.email ?? user?.email ?? null,
+      photoURL: user?.photoURL ?? null,
+      emailVerified: Boolean(user?.emailVerified ?? profile?.emailVerified),
       profile,
       authMode: user ? "authenticated" : "guest",
       guestChosen,
@@ -320,6 +396,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       syncedActivities,
       hasPasswordProvider,
       hasGoogleProvider,
+      getIdToken: getCurrentIdToken,
       markGuestChosen,
       signInEmail,
       createAccountEmail,

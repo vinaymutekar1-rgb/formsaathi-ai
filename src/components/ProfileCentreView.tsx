@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -26,8 +26,9 @@ import {
   buildAccountExportJson,
   changeUserPassword,
 } from "../lib/authService";
+import { verifyBackendSession } from "../lib/api";
 import { triggerFileDownload } from "../lib/activityHistory";
-import { formatAuthError } from "../lib/firebase";
+import { formatAuthError, isFatalResetConfigError } from "../lib/firebase";
 import { LANGUAGE_OPTIONS } from "../lib/i18n";
 import type { ThemePreference } from "../lib/theme";
 import type { ActivityRecord, ActivityStorageStats } from "../types/activity";
@@ -81,6 +82,9 @@ export function ProfileCentreView({
     syncedActivities,
     hasPasswordProvider,
     hasGoogleProvider,
+    activeProjectId,
+    configSource,
+    requestPasswordReset,
     resendVerification,
     checkVerification,
     saveDisplayName,
@@ -98,6 +102,25 @@ export function ProfileCentreView({
   const [nameDraft, setNameDraft] = useState(profile?.displayName ?? "");
   const [savingName, setSavingName] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [backendCheckBusy, setBackendCheckBusy] = useState(false);
+  const [backendCheckResult, setBackendCheckResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [resetEmailBusy, setResetEmailBusy] = useState(false);
+
+  useEffect(() => {
+    setNameDraft(profile?.displayName ?? "");
+  }, [profile?.displayName]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
   // Password change state
   const [currentPwd, setCurrentPwd] = useState("");
@@ -245,9 +268,18 @@ export function ProfileCentreView({
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div className="flex items-center gap-4 min-w-0">
             {isSignedIn && profile ? (
-              <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/25 text-xl font-bold flex items-center justify-center shrink-0">
-                {getInitials(profile.displayName, profile.email)}
-              </div>
+              user?.photoURL && /^https:\/\//i.test(user.photoURL) ? (
+                <img
+                  src={user.photoURL}
+                  alt={profile.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-16 h-16 rounded-2xl object-cover border border-white/30 shrink-0"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/25 text-xl font-bold flex items-center justify-center shrink-0">
+                  {getInitials(profile.displayName, profile.email)}
+                </div>
+              )
             ) : (
               <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
                 <UserCircle2 className="w-9 h-9 text-[#AECBFA]" />
@@ -348,7 +380,7 @@ export function ProfileCentreView({
                 <input
                   type="text"
                   maxLength={80}
-                  value={nameDraft || profile.displayName}
+                  value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-line text-sm text-charcoal focus:border-gblue-dark outline-none"
                 />
@@ -400,11 +432,14 @@ export function ProfileCentreView({
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={verifyBusy}
+                    disabled={verifyBusy || resendCooldown > 0}
                     onClick={async () => {
+                      if (resendCooldown > 0) return;
                       setVerifyBusy(true);
+                      setActionError(null);
                       try {
                         await resendVerification();
+                        setResendCooldown(60);
                         onNotify("Verification email sent.");
                       } catch (err) {
                         setActionError(formatAuthError(err));
@@ -412,9 +447,9 @@ export function ProfileCentreView({
                         setVerifyBusy(false);
                       }
                     }}
-                    className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-canvas border border-line text-charcoal cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-canvas border border-line text-charcoal cursor-pointer disabled:opacity-60"
                   >
-                    Resend
+                    {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend"}
                   </button>
                   <button
                     type="button"
@@ -649,15 +684,97 @@ export function ProfileCentreView({
                   className="px-3 py-2 rounded-lg bg-canvas border border-line text-xs text-charcoal outline-none focus:border-gblue-dark"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={pwdBusy}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-gblue-dark text-white hover:bg-gblue-deep cursor-pointer disabled:opacity-60"
-              >
-                {pwdBusy ? "Updating…" : "Update Password"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={pwdBusy}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold bg-gblue-dark text-white hover:bg-gblue-deep cursor-pointer disabled:opacity-60"
+                >
+                  {pwdBusy ? "Updating…" : "Update Password"}
+                </button>
+                <button
+                  type="button"
+                  disabled={resetEmailBusy || !profile?.email}
+                  onClick={async () => {
+                    if (!profile?.email) return;
+                    setResetEmailBusy(true);
+                    setPwdError(null);
+                    setPwdSuccess(null);
+                    try {
+                      await requestPasswordReset(profile.email);
+                      setPwdSuccess(
+                        "If eligible, a password reset link has been sent to your email address."
+                      );
+                    } catch (err) {
+                      if (isFatalResetConfigError(err)) {
+                        setPwdError(formatAuthError(err));
+                      } else {
+                        setPwdSuccess(
+                          "If eligible, a password reset link has been sent to your email address."
+                        );
+                      }
+                    } finally {
+                      setResetEmailBusy(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-canvas border border-line text-charcoal hover:bg-surface-container cursor-pointer disabled:opacity-60"
+                >
+                  {resetEmailBusy ? "Sending…" : "Send Reset Link by Email"}
+                </button>
+              </div>
             </form>
           )}
+
+          {/* Backend Token Verification Status */}
+          <div className="rounded-xl bg-surface border border-line p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs min-w-0">
+              <p className="font-bold text-charcoal">Server-Side ID Token Verification</p>
+              <p className="text-[11px] text-muted truncate">
+                Project: <code className="font-mono">{activeProjectId || "unconfigured"}</code>{" "}
+                ({configSource})
+                {user?.uid ? (
+                  <>
+                    {" "}
+                    · UID: <code className="font-mono">{user.uid.slice(0, 12)}…</code>
+                  </>
+                ) : null}
+              </p>
+              {backendCheckResult && (
+                <p
+                  className={`text-[11px] font-medium pt-0.5 ${
+                    backendCheckResult.ok ? "text-ggreen-dark" : "text-gred-dark"
+                  }`}
+                >
+                  {backendCheckResult.message}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={backendCheckBusy}
+              onClick={async () => {
+                setBackendCheckBusy(true);
+                setBackendCheckResult(null);
+                try {
+                  const res = await verifyBackendSession();
+                  setBackendCheckResult({
+                    ok: true,
+                    message: `Verified on backend for UID ${res.user.uid.slice(0, 10)}… (project: ${res.projectId || "default"}).`,
+                  });
+                } catch (err) {
+                  setBackendCheckResult({
+                    ok: false,
+                    message: err instanceof Error ? err.message : "Backend verification failed.",
+                  });
+                } finally {
+                  setBackendCheckBusy(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-canvas border border-line text-charcoal hover:bg-surface-container cursor-pointer shrink-0 disabled:opacity-60"
+            >
+              {backendCheckBusy ? "Verifying…" : "Verify Server Session"}
+            </button>
+          </div>
 
           <div className="space-y-2">
             <p className="text-xs font-bold text-charcoal">Tracked Browser Sessions</p>
